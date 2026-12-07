@@ -6067,6 +6067,24 @@ Ctrl+Break was not tried.
 **Next, after this:** a second instance; a real phone backend (AudioSocket, SIP or a modem) behind `term_phone.c`'s
 interface, with the call audio at 8 kHz (the library stays at 10 kHz, so the backend resamples).
 
+### 17.15 The WebAssembly build (2026-12-06) [V: the same samples as `say.exe`, v1.8 and v2.0]
+- **What:** `src/web/` = `web.c` (entry points on `engine.h`, with the library's fixes), `index.html` (the page) and
+  `build.sh` (emcc → `build/web/dectalk.js` + `dectalk.wasm`, ~480 KB). Emscripten is in `C:/Users/abart/emsdk`
+  (`source emsdk_env.sh`). Deployed to the `rommix0.github.io` repository as `dectalk/`.
+- **The kernel without threads:** under `__EMSCRIPTEN__`, `kernel.c`'s tasks are Emscripten fibers (Asyncify; no
+  SharedArrayBuffer, so it runs on GitHub Pages without COOP/COEP headers). `cv_wait` is the one place that swaps. Under
+  Asyncify setjmp/longjmp cannot cross a swap, so a panic traps and `kernel_shutdown` is unused: the page makes a new
+  module instance for a firmware switch or after a trap.
+- **Calling it:** `web_init` and `web_speak` run the tasks, so the page calls them with `ccall(…, {async: true})`; the
+  return value does not come back through that call under fibers, so each leaves it for `web_result()`.
+  `web_speak` adds a CTRL-K (TTS_FORCE) and runs the engine until `engine_quiet`; the phonemes come from
+  `engine_convert_begin(0)`/`_end`, the console (`[:dv list]`) from the console hook. The page sets the voice and rate
+  as `STX :np :ra 180 ETX` before the text.
+- **Checked:** "Hello world." (v1.8) and a `[:nw]` numbers text (v2.0) give the same sample count and checksum as
+  `say.exe -w` (and `-V 2.0`); every example on the page speaks on both firmwares, 13 s of speech in about 20 ms.
+- **Known:** wasm-ld warns that the ROM's `sem_wait` (rtos.h) has another signature than libc's POSIX stub; the
+  program's own definition is the one linked (klsyn's wait for room in `engine.c` uses it, and the samples match).
+
 ## 18. Firmware v2.0 compared with v1.8 (2026-11-06)
 
 The user asked how close v2.0 is to the decompiled v1.8, and then chose to record it and start a v2.0 build of the C

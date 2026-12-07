@@ -16,7 +16,25 @@
 #include "kernel.h"
 #include "stream.h"
 
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+/* The web build (src/web/): no threads, so each task is an Emscripten fiber (Asyncify) and a hand-over is a fiber
+ * swap. cv_wait is the only place that swaps: the caller's side waiting on k_back runs the task whose turn it is
+ * (k_cur), a task waiting on its own turn goes back to the caller's side. setjmp/longjmp cannot cross a swap under
+ * Asyncify, so a panic traps (the page starts a fresh instance) and kernel_shutdown is not used. */
+#include <stddef.h>
+#include <emscripten/fiber.h>
+typedef int kmutex_t;
+typedef int kcond_t;
+typedef struct { emscripten_fiber_t f; void *stack, *astack; } kthread_t;
+static void mu_init(kmutex_t *m) { (void)m; }
+static void mu_lock(kmutex_t *m) { (void)m; }
+static void mu_unlock(kmutex_t *m) { (void)m; }
+static void cv_init(kcond_t *c) { (void)c; }
+static void cv_signal(kcond_t *c) { (void)c; }
+static void cv_wait(kcond_t *c, kmutex_t *m);
+#define K_SETJMP(b) 0
+#define K_LONGJMP(b) abort()
+#elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 typedef CRITICAL_SECTION kmutex_t;
@@ -39,6 +57,10 @@ static void mu_unlock(kmutex_t *m) { pthread_mutex_unlock(m); }
 static void cv_init(kcond_t *c) { pthread_cond_init(c, NULL); }
 static void cv_wait(kcond_t *c, kmutex_t *m) { pthread_cond_wait(c, m); }
 static void cv_signal(kcond_t *c) { pthread_cond_signal(c); }
+#endif
+#ifndef K_SETJMP
+#define K_SETJMP(b) setjmp(b)
+#define K_LONGJMP(b) longjmp(b, 1)
 #endif
 
 #define KTASKS 8
@@ -109,7 +131,7 @@ static void give_back(void)
     cv_signal(&k_back);
     while (k_cur != t) cv_wait(&t->turn, &k_mu);
     current_task = t;
-    if (k_stop) longjmp(t->out, 1);
+    if (k_stop) K_LONGJMP(t->out);
 }
 
 static void task_body(ktask_t *t)
@@ -117,14 +139,45 @@ static void task_body(ktask_t *t)
     mu_lock(&k_mu);
     while (k_cur != t) cv_wait(&t->turn, &k_mu);
     current_task = t;
-    if (!k_stop && !setjmp(t->out)) t->entry();
+    if (!k_stop && !K_SETJMP(t->out)) t->entry();
     t->state = K_DEAD;                          /* the ROM's tasks never return; panic and shutdown end here */
     k_cur = NULL;
     cv_signal(&k_back);
     mu_unlock(&k_mu);
 }
 
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+#define K_STACK (256 * 1024)            /* a task's C stack, and its Asyncify save area */
+static emscripten_fiber_t k_main_fiber;
+static void thread_main(void *p)
+{
+    ktask_t *t = (ktask_t *)p;
+    task_body(t);
+    for (;;) emscripten_fiber_swap(&t->th.f, &k_main_fiber);   /* a fiber must not return */
+}
+static void cv_wait(kcond_t *c, kmutex_t *m)
+{
+    (void)m;
+    if (c == &k_back) emscripten_fiber_swap(&k_main_fiber, &k_cur->th.f);
+    else {
+        ktask_t *t = (ktask_t *)((char *)c - offsetof(ktask_t, turn));
+        emscripten_fiber_swap(&t->th.f, &k_main_fiber);
+    }
+}
+static int th_start(ktask_t *t)
+{
+    static char main_astack[K_STACK];
+    static int inited;
+    if (!inited) {
+        emscripten_fiber_init_from_current_context(&k_main_fiber, main_astack, sizeof main_astack);
+        inited = 1;
+    }
+    if (!(t->th.stack = malloc(K_STACK)) || !(t->th.astack = malloc(K_STACK))) return 0;
+    emscripten_fiber_init(&t->th.f, thread_main, t, t->th.stack, K_STACK, t->th.astack, K_STACK);
+    return 1;
+}
+static void th_join(ktask_t *t) { free(t->th.stack); free(t->th.astack); }
+#elif defined(_WIN32)
 static DWORD WINAPI thread_main(LPVOID p) { task_body((ktask_t *)p); return 0; }
 static int th_start(ktask_t *t) { return (t->th = CreateThread(NULL, 0, thread_main, t, 0, NULL)) != NULL; }
 static void th_join(ktask_t *t) { WaitForSingleObject(t->th, INFINITE); CloseHandle(t->th); }
@@ -568,6 +621,6 @@ void sem_signal(ksem_t *s)
 void panic(const char *msg)
 {
     if (k_hooks.panic) k_hooks.panic(k_hooks.ctx, k_cur ? k_cur->name : "kernel", msg ? msg : "");
-    if (k_cur) longjmp(k_cur->out, 1);
+    if (k_cur) K_LONGJMP(k_cur->out);
     abort();
 }

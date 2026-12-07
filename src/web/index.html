@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DECtalk DTC-01 Reborn</title>
+<style>
+	:root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.45; }
+	body { max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+	h1 { margin-bottom: 0.2rem; }
+	section { border: 1px solid #8884; border-radius: 8px; padding: 0.5rem 1rem 1rem; margin: 1rem 0; }
+	textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 0.4rem; }
+	.row { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; align-items: center; margin: 0.6rem 0; }
+	.examples button { font-size: 0.85em; }
+	button.go { font-size: 1.05em; padding: 0.35rem 1.2rem; }
+	output { display: inline-block; min-width: 2.5em; }
+	#status { min-height: 1.5em; }
+	#status.error { color: #d33; }
+	#phonemes, #console { font-family: ui-monospace, monospace; font-size: 0.9em; overflow-wrap: anywhere; min-height: 1.4em; }
+	#console { white-space: pre-wrap; }
+	details { margin-top: 0.6rem; font-size: 0.9em; }
+	code { font-family: ui-monospace, monospace; }
+	dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; }
+	dd { margin: 0; }
+</style>
+</head>
+<body>
+<h1>DECtalk DTC-01 Reborn</h1>
+<p>The DECtalk DTC-01 (DECtalk I, 1984) text-to-speech synthesizer, running in your browser as WebAssembly. Its
+68000 firmware and its TMS32010 formant-synthesis DSP program were decompiled to C and checked frame for frame and
+sample for sample against an emulation of the original ROMs; this page runs that C. Like the real unit, it speaks at
+10 kHz. <a href="https://github.com/rommix0/DECtalk-DTC-01-Reborn">Source on GitHub</a>.</p>
+
+<div class="row">
+	<label>Firmware
+		<select id="firmware">
+			<option value="0">v1.8</option>
+			<option value="1">v2.0 (July 1984)</option>
+		</select>
+	</label>
+	<label>Voice <select id="voice"></select></label>
+	<button id="stop" type="button">Stop</button>
+</div>
+<p id="status" role="status">Loading the synthesizer…</p>
+
+<section>
+	<h2>Speak</h2>
+	<div class="row examples">
+		Examples:
+		<button type="button" data-text="intro">Introduction</button>
+		<button type="button" data-text="numbers">Numbers and abbreviations</button>
+		<button type="button" data-text="voices">Voices</button>
+		<button type="button" data-text="phonemes">Phonemes</button>
+		<button type="button" data-text="sing">Singing</button>
+		<button type="button" data-text="design">Design a voice</button>
+	</div>
+	<textarea id="text" rows="5" aria-label="Text to speak"></textarea>
+	<div class="row">
+		<label>Rate <input id="rate" type="range" min="120" max="350" step="1" value="180"></label>
+		<output id="rate-out">180</output> wpm
+		<button id="speak" class="go" type="button" disabled>Speak</button>
+		<button id="save" type="button" disabled>Save WAV</button>
+	</div>
+	<div id="phonemes" aria-label="Phonemes"></div>
+	<div id="console" aria-label="Console output"></div>
+	<details>
+		<summary>Commands in the text</summary>
+		<p>DECtalk takes commands in square brackets. Each holds until it is changed.</p>
+		<dl>
+			<dt><code>[:np]</code> … <code>[:nv]</code></dt>
+			<dd>voice: Paul, Betty, Harry, Frank, Dennis, Kit, Rita, Ursula, Val; <code>[:nw]</code> Wendy (v2.0)</dd>
+			<dt><code>[:ra 250]</code></dt><dd>rate, 120 to 350 words per minute</dd>
+			<dt><code>[:dv ap 140 pr 200]</code></dt>
+			<dd>design the voice: average pitch, pitch range, head size <code>hs</code>, breathiness <code>br</code>, …;
+				<code>[:dv list]</code> prints them</dd>
+			<dt><code>[:cp 500]</code> / <code>[:pp 1000]</code></dt><dd>extra comma / period pause, in ms</dd>
+			<dt><code>[hx'ehlow]</code></dt><dd>phonemes, with stress marks <code>'</code> <code>`</code></dd>
+			<dt><code>[aa&lt;400,20&gt;]</code></dt><dd>a phoneme's duration in ms and its pitch as a note (1 to 37): singing</dd>
+		</dl>
+	</details>
+</section>
+
+<script type="module">
+import createDectalk from "./dectalk.js";
+
+const TEXTS = {
+	intro: "Hello. I am DECtalk, a text to speech synthesizer from Digital Equipment Corporation. " +
+		"My rules came from Dennis Klatt's work at M.I.T., and every sound you hear is made by a formant synthesizer.",
+	numbers: "On March 3rd, 1984, we shipped 1,250 units at $12.50 each. Call 555-0123 at 10:30, " +
+		"or ask Dr. Smith on Elm St.",
+	voices: "[:np] I'm Perfect Paul. [:nb] I'm Beautiful Betty. [:nh] I'm Huge Harry. [:nf] I'm Frail Frank. " +
+		"[:nd] I'm Dennis. [:nk] I'm Kit the Kid. [:nr] I'm Rough Rita. [:nu] I'm Uppity Ursula. [:np]",
+	phonemes: "Phonemes can be typed directly: [hx'ehlow w'erld]. [:ra 300] I can talk quickly, [:ra 120] or slowly.",
+	sing: "[:np :ra 180][dey<600,22>ziy<600,19>dey<600,15>ziy<600,10>gih<200,12>v<200,14>miy<200,15>yurr<400,12>" +
+		"ae<200,15>nsrr<800,10>duw<800,10>]",
+	design: "[:np :dv ap 90 pr 40] I'm a deep, flat voice. [:dv ap 200 pr 250 hs 90] Now I'm a high, lively one. " +
+		"[:dv br 40] And now I'm breathy. [:dv list]",
+};
+const VOICES = [["np", "Paul"], ["nb", "Betty"], ["nh", "Harry"], ["nf", "Frank"], ["nd", "Dennis"],
+	["nk", "Kit"], ["nr", "Rita"], ["nu", "Ursula"], ["nw", "Wendy (v2.0)"], ["nv", "Val"]];
+const SAMPLE_RATE = 10000;
+
+const $ = (id) => document.getElementById(id);
+$("text").value = TEXTS.intro;
+for (const b of document.querySelectorAll("[data-text]")) b.onclick = () => { $("text").value = TEXTS[b.dataset.text]; };
+$("rate").oninput = () => { $("rate-out").value = $("rate").value; };
+
+function report(text, isError) {
+	$("status").textContent = text;
+	$("status").classList.toggle("error", isError);
+}
+
+function setVoices() {
+	const v20 = $("firmware").value === "1", old = $("voice").value || "np";
+	$("voice").replaceChildren(...VOICES.filter(([c]) => v20 || c !== "nw").map(([c, name]) => new Option(name, c)));
+	$("voice").value = [...$("voice").options].some((o) => o.value === old) ? old : "np";
+}
+
+// the exports that run the tasks go through ccall async (the tasks are fibers) and leave their result for web_result.
+// One engine per instance (the firmware's state is global), so a firmware switch or a trap makes a new one
+let m;
+async function load() {
+	m = await createDectalk();
+	await m.ccall("web_init", null, ["number"], [+$("firmware").value], { async: true });
+	if (!m._web_result()) throw new Error("the speech tasks didn't start");
+}
+
+try {
+	setVoices();
+	await load();
+} catch (e) {
+	report(`The synthesizer didn't load: ${e.message}`, true);
+	throw e;
+}
+$("speak").disabled = $("save").disabled = false;
+report("Ready.", false);
+
+$("firmware").onchange = async () => {
+	setVoices();
+	await load();
+	$("phonemes").textContent = $("console").textContent = "";
+};
+
+let ctx, playing;
+function stop() {
+	if (playing) playing.stop();
+	playing = null;
+}
+$("stop").onclick = stop;
+
+// the voice and rate as the host would set them (STX ... ETX: a command whatever the text's mode), then the text
+async function synthesize() {
+	const p = m.stringToNewUTF8(`\x02:${$("voice").value} :ra ${$("rate").value}\x03${$("text").value}`);
+	try {
+		await m.ccall("web_speak", null, ["number"], [p], { async: true });
+		const n = m._web_result();
+		if (n < 0) throw new Error("out of memory");
+		const at = m._web_pcm() >> 1;
+		return {
+			pcm: m.HEAP16.slice(at, at + n),
+			phonemes: m.UTF8ToString(m._web_phonemes()).replace(/^:vo \d+\s+:ra \d+\s*/, ""),   // our own prefix
+			console: m.UTF8ToString(m._web_console()),
+		};
+	} finally {
+		m._free(p);
+	}
+}
+
+async function run(then) {
+	const t0 = performance.now();
+	let r;
+	try {
+		r = await synthesize();
+	} catch (e) {
+		report(`The synthesizer stopped: ${e.message}. It has been restarted.`, true);
+		await load();
+		return;
+	}
+	$("phonemes").textContent = r.phonemes;
+	$("console").textContent = r.console;
+	report(`${(r.pcm.length / SAMPLE_RATE).toFixed(1)} s of sound, made in ${(performance.now() - t0).toFixed(0)} ms.`, false);
+	then(r.pcm);
+}
+
+$("speak").onclick = () => run((pcm) => {
+	stop();
+	ctx ??= new AudioContext();
+	const buf = ctx.createBuffer(1, Math.max(pcm.length, 1), SAMPLE_RATE);
+	buf.copyToChannel(Float32Array.from(pcm, (s) => s / 32768), 0);
+	playing = ctx.createBufferSource();
+	playing.buffer = buf;
+	playing.connect(ctx.destination);
+	playing.start();
+});
+
+$("save").onclick = () => run((pcm) => {
+	const v = new DataView(new ArrayBuffer(44 + 2 * pcm.length));
+	const tag = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+	tag(0, "RIFF"); v.setUint32(4, 36 + 2 * pcm.length, true); tag(8, "WAVEfmt ");
+	v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+	v.setUint32(24, SAMPLE_RATE, true); v.setUint32(28, 2 * SAMPLE_RATE, true);
+	v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+	tag(36, "data"); v.setUint32(40, 2 * pcm.length, true);
+	pcm.forEach((s, i) => v.setInt16(44 + 2 * i, s, true));
+	const a = document.createElement("a");
+	a.href = URL.createObjectURL(new Blob([v], { type: "audio/wav" }));
+	a.download = "dectalk.wav";
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+</script>
+</body>
+</html>
