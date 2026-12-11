@@ -2,6 +2,8 @@
 
 # DECtalk DTC-01 Reborn
 
+[Try it out in the browser](https://rommix0.github.io/dectalk/)
+
 The DECtalk DTC-01 (v1.8) firmware decompiled and rebuilt as C: a speech library and the programs that use it. The build needs no ROMs.
 
 Project notes: [AGENTS.md](AGENTS.md) and [REFERENCE.md](REFERENCE.md).
